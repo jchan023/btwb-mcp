@@ -18,6 +18,7 @@ import {
   logAmrapWorkout,
   logAscendingAmrepsWorkout,
   logTimeEachRoundWorkout,
+  logGoEveryWorkout,
   logEffortSetsWorkout,
   logRoundsMaxRepsWorkout,
   logTimedRoundsWorkout,
@@ -791,6 +792,29 @@ const TOOLS = [
     },
   },
   {
+    name: "log_go_every_workout",
+    description:
+      "Log an 'every X:XX for N rounds' (goEvery) result scored on total work time, using BTWB's " +
+      "newer log page. Use this when another log tool fails with 'Could not read the workout's Log " +
+      "Result form' on such a workout. `roundTimesSeconds` is one work time per round, in order " +
+      "(1:55 -> 115). Loads are submitted as prescribed; for a scaled result set rxd false and say " +
+      "what changed in notes. Use get_track_events to find workoutId/workoutSlug/trackEventId. " +
+      "Every entry is always posted with Privacy: Only Me - hardcoded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workoutId: { type: "number" },
+        workoutSlug: { type: "string" },
+        roundTimesSeconds: { type: "array", items: { type: "number" }, description: "One time in seconds per round, in order" },
+        performedDate: { type: "string", description: "Date performed, format YYYY-MM-DD" },
+        rxd: { type: "boolean", default: true },
+        notes: { type: "string" },
+        trackEventId: { type: "number" },
+      },
+      required: ["workoutId", "workoutSlug", "roundTimesSeconds", "performedDate"],
+    },
+  },
+  {
     name: "log_effort_sets_workout",
     description:
       "Log a gymnastics/sets result (e.g. 'Strict Ring Dips: 10x max rep', scored in total reps) " +
@@ -1181,6 +1205,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         break;
       case "log_amrap_workout":
         result = await logAmrapWorkout(args);
+        break;
+      case "log_go_every_workout":
+        result = await logGoEveryWorkout(args);
         break;
       case "log_time_each_round_workout":
         result = await logTimeEachRoundWorkout(args);
