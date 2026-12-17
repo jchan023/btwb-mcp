@@ -68,7 +68,7 @@ npm install
 5. Store it directly in Keychain (run this yourself in a terminal - never paste your cookie into a chat/AI session):
 
    ```bash
-   security add-generic-password -a "$USER" -s "btwb-session-cookie" -A -U -w "your_cookie_here"
+   security add-generic-password -a "$USER" -s "btwb-session-cookie" -U -w "your_cookie_here"
    ```
 
 This cookie is tied to your login session. If tools start failing with a CSRF/session error, it has expired - repeat these steps for a fresh one, or set up automatic refresh below so you never have to.

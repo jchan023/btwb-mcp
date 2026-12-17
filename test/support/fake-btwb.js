@@ -7,7 +7,12 @@ import { afterEach, beforeEach } from "node:test";
 // session cookie in Keychain. Put a stub that always fails first on PATH so a
 // test run can never touch a developer's actual Keychain.
 const stubBin = mkdtempSync(join(tmpdir(), "btwb-test-bin-"));
-writeFileSync(join(stubBin, "security"), "#!/bin/sh\nexit 44\n");
+// It records what each `-i` (write) call was given, then fails like the rest.
+export const securityLog = join(stubBin, "security.log");
+writeFileSync(
+  join(stubBin, "security"),
+  `#!/bin/sh\nif [ "$1" = "-i" ]; then { echo "argv: $*"; cat; } >> "${securityLog}"; fi\nexit 44\n`
+);
 chmodSync(join(stubBin, "security"), 0o755);
 process.env.PATH = `${stubBin}${delimiter}${process.env.PATH}`;
 
