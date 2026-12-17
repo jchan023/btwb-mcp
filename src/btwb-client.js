@@ -2426,3 +2426,134 @@ export async function getWorkoutSession(sessionId) {
     wodRank: wodRankMatch ? Number(wodRankMatch[1]) : null,
   };
 }
+
+// "8 mins 40 secs" / "7 mins" / "1 hr 2 mins" / "45 secs" -> seconds, or null
+// when the text isn't a duration (a reps or weight score).
+function parseDurationSeconds(text) {
+  if (!/^\s*(?:\d+\s*(?:hrs?|mins?|secs?)\s*)+$/.test(text)) return null;
+  let total = 0;
+  for (const [, n, unit] of text.matchAll(/(\d+)\s*(hrs?|mins?|secs?)/g)) {
+    total += Number(n) * (unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1);
+  }
+  return total;
+}
+
+// One leaderboard page -> { totalEntries, men, women }. Each <ul class="leaderboard">
+// is one rank row with two <li> cells: Men first, Women second. A cell with no
+// result is a bare placeholder <li> (no workout_session id) holding only the
+// place, so cells are told apart by position, never by name.
+function parseLeaderboardPage(html, { includeNames = false } = {}) {
+  const totalMatch = html.match(/([\d,]+)\s+Results/);
+  const men = [];
+  const women = [];
+  for (const [, ul] of html.matchAll(/<ul class="leaderboard[^"]*">([\s\S]*?)<\/ul>/g)) {
+    const cells = ul.split(/(?=<li\b)/).filter((c) => c.startsWith("<li"));
+    cells.slice(0, 2).forEach((cell, i) => {
+      const idMatch = cell.match(/<li id="workout_session_(\d+)"/);
+      if (!idMatch) return;
+      const place = cell.match(/<div class="place">([^<]+)<\/div>/)?.[1].trim() ?? null;
+      const title = decodeHtmlEntities(
+        cell.match(/class="item_title">\s*<a[^>]*>([^<]*)<\/a>/)?.[1] ?? ""
+      );
+      const parts = title.split("|").map((p) => p.trim()).filter(Boolean);
+      const rxd = /Rx'd/i.test(parts[parts.length - 1] ?? "");
+      const scoreParts = rxd ? parts.slice(0, -1) : parts;
+      const score = scoreParts[0] ?? null;
+      const rounds = scoreParts[1]
+        ? [...scoreParts[1].matchAll(/\(([^)]*)\)/g)].map((m) => parseDurationSeconds(m[1]))
+        : [];
+      const entry = {
+        place,
+        score,
+        totalSeconds: score ? parseDurationSeconds(score) : null,
+        roundSeconds: rounds.length && rounds.every((s) => s != null) ? rounds : null,
+        rxd,
+        gym: decodeHtmlEntities(cell.match(/label-feed"[^>]*>([^<]*)</)?.[1] ?? "") || null,
+        date: cell.match(/<div class="time" title="([\d-]+)"/)?.[1] ?? null,
+        sessionId: Number(idMatch[1]),
+      };
+      if (includeNames) {
+        entry.name = decodeHtmlEntities(cell.match(/class="user_name">\s*<a[^>]*>([^<]*)</)?.[1] ?? "");
+      }
+      (i === 0 ? men : women).push(entry);
+    });
+  }
+  return {
+    totalEntries: totalMatch ? Number(totalMatch[1].replace(/,/g, "")) : null,
+    men,
+    women,
+  };
+}
+
+// Read-only: the public results leaderboard on a workout's own page
+// (/workouts/{id}), split into Men and Women. Defaults to Rx'd ("prescribed")
+// results only - modified/scaled entries are a separate filter, and masters
+// variants of a class workout are separate workouts with their own ids, so
+// they never mix in. minAge/maxAge are the page's own age filter (the "Like
+// Me" sa/ea params); members with no age on their profile are not in an
+// age-filtered list. Never writes anything.
+export async function getWorkoutLeaderboard({
+  workoutId,
+  performed = "prescribed",
+  record = "best",
+  minAge,
+  maxAge,
+  sinceDate,
+  gymIds,
+  pages = 1,
+  includeNames = false,
+} = {}) {
+  if (!Number.isInteger(workoutId) || workoutId <= 0) {
+    throw new Error("get_workout_leaderboard: workoutId must be a positive integer");
+  }
+  if (!["prescribed", "modified"].includes(performed)) {
+    throw new Error('get_workout_leaderboard: performed must be "prescribed" or "modified"');
+  }
+  if (!["best", "latest"].includes(record)) {
+    throw new Error('get_workout_leaderboard: record must be "best" or "latest"');
+  }
+  for (const [label, age] of [["minAge", minAge], ["maxAge", maxAge]]) {
+    if (age != null && (!Number.isInteger(age) || age < 10 || age > 110)) {
+      throw new Error(`get_workout_leaderboard: ${label} must be a whole number from 10 to 110`);
+    }
+  }
+  if (minAge != null && maxAge != null && minAge > maxAge) {
+    throw new Error("get_workout_leaderboard: minAge cannot be above maxAge");
+  }
+  if (sinceDate != null && !isValidIsoDate(sinceDate)) {
+    throw new Error("get_workout_leaderboard: sinceDate must be YYYY-MM-DD");
+  }
+  if (!Number.isInteger(pages) || pages < 1 || pages > 10) {
+    throw new Error("get_workout_leaderboard: pages must be a whole number from 1 to 10");
+  }
+
+  const query = new URLSearchParams({ p: performed, r: record });
+  if (minAge != null) query.set("sa", String(minAge));
+  if (maxAge != null) query.set("ea", String(maxAge));
+  if (sinceDate) query.set("sd", sinceDate);
+  for (const id of gymIds ?? []) query.append("g[]", String(id));
+
+  const men = [];
+  const women = [];
+  let totalEntries = null;
+  for (let page = 1; page <= pages; page++) {
+    const q = new URLSearchParams(query);
+    if (page > 1) q.set("page", String(page));
+    const html = await fetchHtml(`/workouts/${workoutId}?${q}`);
+    const parsed = parseLeaderboardPage(html, { includeNames });
+    if (page === 1) totalEntries = parsed.totalEntries;
+    men.push(...parsed.men);
+    women.push(...parsed.women);
+    if (!/class="load-more-results"/.test(html)) break;
+  }
+
+  return {
+    workoutId,
+    url: `${BASE_URL}/workouts/${workoutId}`,
+    filters: { performed, record, minAge: minAge ?? null, maxAge: maxAge ?? null, sinceDate: sinceDate ?? null },
+    totalEntries,
+    returned: { men: men.length, women: women.length },
+    men,
+    women,
+  };
+}
