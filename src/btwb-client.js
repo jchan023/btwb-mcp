@@ -10,6 +10,7 @@ import { userInfo } from "node:os";
 const BASE_URL = "https://beyondthewhiteboard.com";
 const KEYCHAIN_SERVICE = "btwb-session-cookie";
 const PASSWORD_KEYCHAIN_SERVICE = "btwb-password";
+const KEYCHAIN_WRITE_TIMEOUT_MS = 10_000;
 
 // Without this, a hung BTWB request would hang the MCP tool call (Node's fetch
 // has no overall timeout). Applies to the whole exchange, body included.
@@ -80,6 +81,36 @@ function readSecretFromKeychain(service) {
 
 function readFromKeychain() {
   return readSecretFromKeychain(KEYCHAIN_SERVICE);
+}
+
+// Saves the cookie for the next server start. Best effort: without it the cookie
+// still lives in memory for this process (e.g. a Claude cloud session, which has
+// no Keychain).
+//
+// - No -A/-T: changing an item's access settings makes macOS put up a password
+//   dialog. -U alone only replaces the value, and a new item is readable by
+//   `security`, which is what reads it back.
+// - `security -i` takes the command on stdin, so the cookie never appears in the
+//   process list.
+// - The timeout keeps a Keychain dialog (e.g. a locked keychain) from hanging
+//   the tool call.
+function saveCookieToKeychain(cookie) {
+  const quote = (value) => `"${String(value).replace(/["\\]/g, "\\$&")}"`;
+  const command =
+    `add-generic-password -U -a ${quote(userInfo().username)} ` +
+    `-s ${quote(KEYCHAIN_SERVICE)} -w ${quote(cookie)}\n`;
+  // A newline in the value would start a second command, and `security -i`
+  // splits lines longer than its 4096-byte buffer.
+  if (/[\r\n]/.test(cookie) || Buffer.byteLength(command) > 4000) return;
+  try {
+    execFileSync("security", ["-i"], {
+      input: command,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: KEYCHAIN_WRITE_TIMEOUT_MS,
+    });
+  } catch {
+    // Not saved; see above.
+  }
 }
 
 // Keychain is the preferred source of truth for both the live cookie and the
@@ -177,21 +208,7 @@ export async function refreshSessionCookie() {
   }
   const freshCookie = mergeSetCookies(signinCookie, loginRes.headers);
 
-  try {
-    execFileSync("security", [
-      "add-generic-password",
-      "-a", userInfo().username,
-      "-s", KEYCHAIN_SERVICE,
-      "-w", freshCookie,
-      "-A",
-      "-U",
-    ]);
-  } catch {
-    // No Keychain on this host (e.g. a Claude cloud session) - the refreshed
-    // cookie still lives in the in-memory cache below for this process's
-    // lifetime, it just isn't persisted across restarts. Expected outside
-    // macOS, not an error.
-  }
+  saveCookieToKeychain(freshCookie);
 
   cachedCookie = freshCookie;
   return { success: true };

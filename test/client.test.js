@@ -4,8 +4,9 @@
 // handling, retries and timeouts - not BTWB's real markup, which still has to be
 // verified by hand against a logged-in session.
 import assert from "node:assert/strict";
+import { readFileSync, rmSync } from "node:fs";
 import { describe, it } from "node:test";
-import { freshClient, installFakeBtwb, loginPosts, reply, useFakeEnv, writes } from "./support/fake-btwb.js";
+import { freshClient, installFakeBtwb, loginPosts, reply, securityLog, useFakeEnv, writes } from "./support/fake-btwb.js";
 
 useFakeEnv();
 
@@ -179,5 +180,21 @@ describe("fetchHtml errors", () => {
       client.logAmrapWorkout({ workoutId: 1, workoutSlug: "x", rounds: 1, performedDate: "2026-10-28" }),
       (err) => /HTTP 404$/.test(err.message)
     );
+  });
+});
+
+describe("saving a refreshed cookie", () => {
+  it("sends it on stdin and leaves the item's access settings alone", async () => {
+    rmSync(securityLog, { force: true });
+    installFakeBtwb();
+    const client = await freshClient();
+
+    await client.refreshSessionCookie();
+
+    const [argv, command] = readFileSync(securityLog, "utf8").split("\n");
+    assert.equal(argv, "argv: -i");
+    assert.match(command, /^add-generic-password -U -a ".+" -s "btwb-session-cookie" -w "/);
+    assert.match(command, /remember_me_token=rm"$/);
+    assert.doesNotMatch(command, / -[AT] /);
   });
 });
