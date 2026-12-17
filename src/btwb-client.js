@@ -610,6 +610,130 @@ export async function getTrackEvents({ date, track } = {}) {
 // what that actually returns, and verify the write with a throwaway entry
 // (dated 2020-01-01, then deleted) before trusting it on real data.
 // ---------------------------------------------------------------------------
+// BTWB's newer logger (/log/workout_sessions/...). Some workouts - seen with
+// "every 3:30 x4" pieces (goEvery) - no longer serve the old Log Result page:
+// it redirects here, to a plain HTML form with no `var uiobject`. So instead of
+// building the payload, we submit the form as served, filling in the results.
+// ---------------------------------------------------------------------------
+
+const TAG_ATTRS = String.raw`((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*\/?>`;
+
+function parseAttrs(source) {
+  const attrs = {};
+  for (const [, name, a, b, c] of source.matchAll(/([^\s=\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    attrs[name.toLowerCase()] = decodeHtmlEntities(a ?? b ?? c ?? "");
+  }
+  return attrs;
+}
+
+// The [name, value] pairs a browser would submit for the form with this id, in
+// document order. Controls join a form by sitting inside it or by form="id";
+// other forms' tags are interleaved with them on this page.
+function formFields(html, formId) {
+  const page = html.replace(/<(template|script)\b[\s\S]*?<\/\1>/g, "");
+  const tags = new RegExp(
+    `<(?:(\\/form)\\s*>|(textarea|select)\\b${TAG_ATTRS}([\\s\\S]*?)<\\/\\2>|(form|input)\\b${TAG_ATTRS})`,
+    "g"
+  );
+  const fields = [];
+  let inside;
+  for (const [, close, block, blockAttrs, inner, tag, tagAttrs] of page.matchAll(tags)) {
+    if (close) inside = undefined;
+    if (tag === "form") inside = parseAttrs(tagAttrs).id;
+    if (close || tag === "form") continue;
+
+    const attrs = parseAttrs(block ? blockAttrs : tagAttrs);
+    if (!attrs.name || "disabled" in attrs || (attrs.form || inside) !== formId) continue;
+
+    let value = attrs.value ?? "";
+    if (block === "textarea") {
+      value = decodeHtmlEntities(inner);
+    } else if (block === "select") {
+      const options = [...inner.matchAll(new RegExp(`<option\\b${TAG_ATTRS}`, "g"))].map((m) => parseAttrs(m[1]));
+      value = (options.find((o) => "selected" in o) || options[0])?.value ?? "";
+    } else if (["file", "submit", "button"].includes(attrs.type)) {
+      continue;
+    } else if (["checkbox", "radio"].includes(attrs.type) && !("checked" in attrs)) {
+      continue;
+    }
+    fields.push([attrs.name, value]);
+  }
+  return fields;
+}
+
+// Logs a goEvery ("every 3:30 x4") result through the newer logger, one time per
+// round. The movements and loads are submitted as prescribed; describe any
+// scaling in `notes` and pass rxd: false.
+export async function logGoEveryWorkout({
+  workoutId,
+  workoutSlug,
+  roundTimesSeconds,
+  performedDate,
+  rxd = true,
+  notes = "",
+  trackEventId,
+}) {
+  const html = await fetchHtml(
+    `/log/workout_sessions/workouts/${workoutId}-${workoutSlug}/new?d=${performedDate}`
+  );
+  const csrfToken = html.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+  const fields = formFields(html, "new_workout_session_form");
+  const valueOf = (name) => fields.find(([n]) => n === name)?.[1];
+  if (!csrfToken || !fields.length) {
+    throw new Error("Could not read BTWB's new Log Result form - check workoutId/workoutSlug.");
+  }
+  if (valueOf("definition[execution][type]") !== "goEvery") {
+    throw new Error(
+      `log_go_every_workout only handles goEvery workouts; this one is "${valueOf("definition[execution][type]")}".`
+    );
+  }
+
+  const TIME = "definition[execution][inputs][][time][value]";
+  const rounds = fields.filter(([n]) => n === TIME).length;
+  if (
+    !Array.isArray(roundTimesSeconds) ||
+    roundTimesSeconds.length !== rounds ||
+    roundTimesSeconds.some((t) => !Number.isFinite(t) || t <= 0)
+  ) {
+    throw new Error(`roundTimesSeconds needs exactly ${rounds} times in seconds, one per round.`);
+  }
+
+  const total = roundTimesSeconds.reduce((sum, t) => sum + t, 0);
+  const overrides = {
+    "definition[execution][result][totalTime][value]": String(total),
+    "workout_session[session_date]": performedDate,
+    "workout_session[notes_plain_text]": notes,
+    // Hard rule, as for every post through this server.
+    "workout_session[privacy]": "onlyme",
+  };
+  const skipped = /^(definition\[execution\]\[scoring\]|workout_session\[(performed|track_event_ids\]\[))/;
+  let round = 0;
+  const body = new URLSearchParams();
+  for (const [name, value] of fields) {
+    if (skipped.test(name)) continue;
+    if (name === TIME) body.append(name, String(roundTimesSeconds[round++]));
+    else body.append(name, Object.hasOwn(overrides, name) ? overrides[name] : value);
+  }
+  body.append("definition[execution][scoring]", "totalTime");
+  body.append("workout_session[performed]", rxd ? "prescribed" : "modified");
+  if (!body.has("workout_session[privacy]")) body.append("workout_session[privacy]", "onlyme");
+  if (trackEventId) body.append("workout_session[track_event_ids][]", String(trackEventId));
+
+  const { res } = await sendWrite(`${BASE_URL}/log/workout_sessions/workouts/create`, {
+    csrfToken,
+    form: body,
+  });
+  const redirectedTo = res.headers.get("location") || "";
+  if (![302, 303].includes(res.status) || /signin/.test(redirectedTo)) {
+    throw new Error(
+      `log_go_every_workout: BTWB did not accept the result (HTTP ${res.status}). ` +
+        "Check the workout in BTWB before retrying, so it isn't logged twice."
+    );
+  }
+  return { success: true, totalSeconds: total, privacy: "onlyme", redirectedTo };
+}
+
+// ---------------------------------------------------------------------------
 
 // Loads a prescribed workout's own "Log Result" page for its CSRF token and
 // prescription (the `var uiobject` BTWB's logger is seeded with) - the
