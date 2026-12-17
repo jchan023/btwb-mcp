@@ -35,6 +35,7 @@ import {
   deleteTrackEvent,
   getMemberId,
   getWorkoutSession,
+  getWorkoutLeaderboard,
   deleteWorkoutSession,
   deleteWeighIn,
   refreshSessionCookie,
@@ -1017,6 +1018,58 @@ const TOOLS = [
     },
   },
   {
+    name: "get_workout_leaderboard",
+    description:
+      "Read-only: the public results leaderboard for one BTWB workout (the list on " +
+      "beyondthewhiteboard.com/workouts/{workoutId}), split into men and women. " +
+      "Defaults to Rx'd (prescribed) results only - no modified/scaled entries - and " +
+      "to each member's best result. A class workout's masters/Level 1/Level 2 versions " +
+      "are separate workouts with their own workoutIds, so pass the Rx workout's id " +
+      "(from get_track_events). minAge/maxAge filter by age group (e.g. 45 and 49); " +
+      "members without an age on their BTWB profile are left out of an age-filtered " +
+      "list. Each entry has place, score text, totalSeconds (null when the score is " +
+      "reps or weight), per-round roundSeconds when BTWB lists them, gym, date and " +
+      "sessionId. Member names are left out unless includeNames is true. Entries come " +
+      "from other members' own logs, so a few are partial or odd (e.g. one round only) " +
+      "- check roundSeconds before trusting a very fast total.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workoutId: { type: "number", description: "The workout's numeric ID" },
+        performed: {
+          type: "string",
+          enum: ["prescribed", "modified"],
+          description: 'Result type: "prescribed" (Rx, default) or "modified" (scaled)',
+        },
+        record: {
+          type: "string",
+          enum: ["best", "latest"],
+          description: 'Each member\'s "best" (default) or "latest" result',
+        },
+        minAge: { type: "number", description: "Youngest age to include, e.g. 45" },
+        maxAge: { type: "number", description: "Oldest age to include, e.g. 49" },
+        sinceDate: {
+          type: "string",
+          description: "Only results performed on or after this date, YYYY-MM-DD",
+        },
+        gymIds: {
+          type: "array",
+          items: { type: "number" },
+          description: "Only members of these BTWB gym IDs",
+        },
+        pages: {
+          type: "number",
+          description: "How many 20-row pages to read, 1-10 (default 1)",
+        },
+        includeNames: {
+          type: "boolean",
+          description: "Include member names (default false)",
+        },
+      },
+      required: ["workoutId"],
+    },
+  },
+  {
     name: "delete_workout_session",
     description:
       "Permanently delete an already-logged BTWB result by its session ID. " +
@@ -1158,6 +1211,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         break;
       case "get_workout_session":
         result = await getWorkoutSession(args.sessionId);
+        break;
+      case "get_workout_leaderboard":
+        result = await getWorkoutLeaderboard(args);
         break;
       case "delete_workout_session":
         result = await deleteWorkoutSession(args.sessionId);
